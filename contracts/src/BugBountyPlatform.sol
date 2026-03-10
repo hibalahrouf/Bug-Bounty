@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
-import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
 contract BugBountyPlatform is ReentrancyGuard {
     using SafeERC20 for IERC20;
@@ -18,6 +18,7 @@ contract BugBountyPlatform is ReentrancyGuard {
         address owner;
         IERC20 rewardToken;
         uint256 rewardAmount;
+        uint256 baseStake;
         bool funded;
         bool active;
     }
@@ -25,6 +26,11 @@ contract BugBountyPlatform is ReentrancyGuard {
     struct Submission {
         address reporter;
         bytes32 commitHash;
+        bytes32 cidDigest;
+        bytes32 hSteps;
+        bytes32 hImpact;
+        bytes32 hPoc;
+        uint256 stakeAmount;
         SubmissionStatus status;
     }
 
@@ -37,7 +43,8 @@ contract BugBountyPlatform is ReentrancyGuard {
         uint256 indexed bountyId,
         address indexed owner,
         address indexed rewardToken,
-        uint256 rewardAmount
+        uint256 rewardAmount,
+        uint256 baseStake
     );
 
     event BountyFunded(uint256 indexed bountyId, uint256 amount);
@@ -53,20 +60,28 @@ contract BugBountyPlatform is ReentrancyGuard {
         uint256 indexed bountyId,
         uint256 indexed submissionId,
         address indexed reporter,
-        uint256 rewardAmount
+        uint256 rewardAmount,
+        uint256 refundedStake
     );
 
     error InvalidRewardAmount();
     error InvalidToken();
+    error InvalidStakeAmount();
     error NotBountyOwner();
     error BountyAlreadyFunded();
     error BountyNotFunded();
     error BountyNotActive();
     error InvalidSubmission();
+    error InsufficientStake();
 
-    function createBounty(address rewardToken, uint256 rewardAmount) external returns (uint256 bountyId) {
+    function createBounty(
+        address rewardToken,
+        uint256 rewardAmount,
+        uint256 baseStake
+    ) external returns (uint256 bountyId) {
         if (rewardToken == address(0)) revert InvalidToken();
         if (rewardAmount == 0) revert InvalidRewardAmount();
+        if (baseStake == 0) revert InvalidStakeAmount();
 
         bountyId = ++bountyCount;
 
@@ -74,11 +89,12 @@ contract BugBountyPlatform is ReentrancyGuard {
             owner: msg.sender,
             rewardToken: IERC20(rewardToken),
             rewardAmount: rewardAmount,
+            baseStake: baseStake,
             funded: false,
             active: true
         });
 
-        emit BountyCreated(bountyId, msg.sender, rewardToken, rewardAmount);
+        emit BountyCreated(bountyId, msg.sender, rewardToken, rewardAmount, baseStake);
     }
 
     function fundBounty(uint256 bountyId) external {
@@ -94,16 +110,29 @@ contract BugBountyPlatform is ReentrancyGuard {
         emit BountyFunded(bountyId, bounty.rewardAmount);
     }
 
-    function submitReport(uint256 bountyId, bytes32 commitHash) external returns (uint256 submissionId) {
+    function submitReport(
+        uint256 bountyId,
+        bytes32 commitHash,
+        bytes32 cidDigest,
+        bytes32 hSteps,
+        bytes32 hImpact,
+        bytes32 hPoc
+    ) external payable returns (uint256 submissionId) {
         Bounty storage bounty = bounties[bountyId];
 
         if (!bounty.active) revert BountyNotActive();
         if (!bounty.funded) revert BountyNotFunded();
+        if (msg.value < bounty.baseStake) revert InsufficientStake();
 
         submissions[bountyId].push(
             Submission({
                 reporter: msg.sender,
                 commitHash: commitHash,
+                cidDigest: cidDigest,
+                hSteps: hSteps,
+                hImpact: hImpact,
+                hPoc: hPoc,
+                stakeAmount: msg.value,
                 status: SubmissionStatus.Submitted
             })
         );
@@ -124,9 +153,19 @@ contract BugBountyPlatform is ReentrancyGuard {
         if (report.status != SubmissionStatus.Submitted) revert InvalidSubmission();
 
         report.status = SubmissionStatus.Accepted;
+
         bounty.rewardToken.safeTransfer(report.reporter, bounty.rewardAmount);
 
-        emit ReportAccepted(bountyId, submissionId, report.reporter, bounty.rewardAmount);
+        (bool ok, ) = payable(report.reporter).call{value: report.stakeAmount}("");
+        require(ok, "Stake refund failed");
+
+        emit ReportAccepted(
+            bountyId,
+            submissionId,
+            report.reporter,
+            bounty.rewardAmount,
+            report.stakeAmount
+        );
     }
 
     function getSubmissionCount(uint256 bountyId) external view returns (uint256) {
