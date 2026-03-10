@@ -34,6 +34,7 @@ contract BugBountyPlatform is ReentrancyGuard {
         SubmissionStatus status;
     }
 
+    address public treasury;
     uint256 public bountyCount;
 
     mapping(uint256 => Bounty) public bounties;
@@ -64,15 +65,28 @@ contract BugBountyPlatform is ReentrancyGuard {
         uint256 refundedStake
     );
 
+    event ReportRejected(
+        uint256 indexed bountyId,
+        uint256 indexed submissionId,
+        address indexed reporter,
+        uint256 slashedStake
+    );
+
     error InvalidRewardAmount();
     error InvalidToken();
     error InvalidStakeAmount();
+    error InvalidTreasury();
     error NotBountyOwner();
     error BountyAlreadyFunded();
     error BountyNotFunded();
     error BountyNotActive();
     error InvalidSubmission();
     error InsufficientStake();
+
+    constructor(address _treasury) {
+        if (_treasury == address(0)) revert InvalidTreasury();
+        treasury = _treasury;
+    }
 
     function createBounty(
         address rewardToken,
@@ -164,6 +178,29 @@ contract BugBountyPlatform is ReentrancyGuard {
             submissionId,
             report.reporter,
             bounty.rewardAmount,
+            report.stakeAmount
+        );
+    }
+
+    function rejectReport(uint256 bountyId, uint256 submissionId) external nonReentrant {
+        Bounty storage bounty = bounties[bountyId];
+
+        if (msg.sender != bounty.owner) revert NotBountyOwner();
+        if (!bounty.funded) revert BountyNotFunded();
+        if (submissionId >= submissions[bountyId].length) revert InvalidSubmission();
+
+        Submission storage report = submissions[bountyId][submissionId];
+        if (report.status != SubmissionStatus.Submitted) revert InvalidSubmission();
+
+        report.status = SubmissionStatus.Rejected;
+
+        (bool ok, ) = payable(treasury).call{value: report.stakeAmount}("");
+        require(ok, "Stake transfer failed");
+
+        emit ReportRejected(
+            bountyId,
+            submissionId,
+            report.reporter,
             report.stakeAmount
         );
     }

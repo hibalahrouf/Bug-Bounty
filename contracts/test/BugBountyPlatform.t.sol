@@ -12,6 +12,7 @@ contract BugBountyPlatformTest is Test {
 
     address internal owner = address(0xA11CE);
     address internal researcher = address(0xB0B);
+    address internal treasury = address(0xCAFE);
 
     uint256 internal constant REWARD = 1_000e6;
     uint256 internal constant STAKE = 1 ether;
@@ -21,7 +22,7 @@ contract BugBountyPlatformTest is Test {
 
         vm.startPrank(owner);
         usdc = new MockUSDC();
-        platform = new BugBountyPlatform();
+        platform = new BugBountyPlatform(treasury);
         vm.stopPrank();
     }
 
@@ -108,5 +109,30 @@ contract BugBountyPlatformTest is Test {
             keccak256("impact"),
             keccak256("poc")
         );
+    }
+
+    function testRejectReportSlashesStake() public {
+        vm.startPrank(owner);
+        uint256 bountyId = platform.createBounty(address(usdc), REWARD, STAKE);
+        usdc.approve(address(platform), REWARD);
+        platform.fundBounty(bountyId);
+        vm.stopPrank();
+
+        vm.prank(researcher);
+        uint256 submissionId = platform.submitReport{value: STAKE}(
+            bountyId,
+            keccak256("report-1"),
+            keccak256("cid-1"),
+            keccak256("steps"),
+            keccak256("impact"),
+            keccak256("poc")
+        );
+
+        uint256 treasuryBalanceBefore = treasury.balance;
+
+        vm.prank(owner);
+        platform.rejectReport(bountyId, submissionId);
+
+        assertEq(treasury.balance, treasuryBalanceBefore + STAKE);
     }
 }
